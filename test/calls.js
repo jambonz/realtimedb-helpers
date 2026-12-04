@@ -202,6 +202,14 @@ test('calls tests', async(t) => {
     calls = await listCalls('account-1');
     t.ok(calls.length === 1000, 'successfully retrieved all 1,000 calls');
 
+    /* a call whose hash expired before purgeCalls ran: not listed, and dropped from the call set */
+    await client.del('call:account-1:callSid-7');
+    calls = await listCalls('account-1');
+    t.ok(calls.length === 999 && calls.every((c) => c.callSid),
+      'a call whose hash has expired is not listed as an empty entry');
+    const stale = await client.zscore('active-call-sids', 'call:account-1:callSid-7');
+    t.ok(stale === null, 'listing removes the expired call from the call set');
+
     await addKey('incalls:account:account-1', '5')
     let callCount = await getCallCount('account-1')
     t.ok((callCount.inbound == 5 && callCount.outbound == 0), 'successfully listed call counts')
