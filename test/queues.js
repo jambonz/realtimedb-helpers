@@ -42,3 +42,19 @@ test('queues tests', async(t) => {
   }
   client.quit();
 });
+
+test('listQueues reports a queue once when SCAN returns it twice', async(t) => {
+  const listQueues = require('../lib/list-queues');
+  /* SCAN may repeat a key across iterations; real Redis won't do it on demand, so stub the client */
+  const pages = {
+    '0': ['7', ['queue:account-sid:queue1', 'queue:account-sid:queue2']],
+    '7': ['0', ['queue:account-sid:queue1']],
+  };
+  const client = {
+    scan: async(cursor) => pages[cursor],
+    llen: async() => 1,
+  };
+  const queues = await listQueues(client, null, 'account-sid');
+  t.deepEqual(queues.map((q) => q.name).sort(), ['queue1', 'queue2'], 'each queue listed once');
+  t.end();
+});
