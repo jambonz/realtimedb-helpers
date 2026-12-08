@@ -209,6 +209,47 @@ test('calls tests', async(t) => {
       'a call whose hash has expired is not listed as an empty entry');
     const stale = await client.zscore('active-call-sids', 'call:account-1:callSid-7');
     t.ok(stale === null, 'listing removes the expired call from the call set');
+    t.ok(await client.zscore('active-call-sids:account-1', 'call:account-1:callSid-7') === null,
+      'listing removes the expired call from the account call set');
+
+    /* listing reads only the account's own set */
+    await updateCallStatus({
+      callSid: 'other-1',
+      accountSid: 'account-2',
+      callId: 'xxxx',
+      sipStatus: 100,
+      callStatus: 'trying'
+    }, 'http://127.0.0.1:3000');
+    calls = await listCalls('account-2');
+    t.ok(calls.length === 1 && calls[0].callSid === 'other-1', 'an account lists only its own calls');
+    t.ok(await client.zcard('active-call-sids:account-1') === 999, 'account set holds only that account\'s calls');
+    ttl = await client.ttl('active-call-sids:account-2');
+    t.ok(ttl > 60 * 60, `account call set gets the call lifetime TTL (ttl=${ttl})`);
+
+    result = await deleteCall('account-2', 'other-1');
+    t.ok(result === true && await client.zscore('active-call-sids:account-2', 'call:account-2:other-1') === null,
+      'deleteCall removes the call from the account call set');
+
+    /* a call written by an older release (CALL_SET only) is backfilled into its account set by purgeCalls */
+    await client.multi()
+      .hmset('call:account-3:old-1', {callSid: 'old-1', accountSid: 'account-3', callStatus: 'trying'})
+      .expire('call:account-3:old-1', 60)
+      .zadd('active-call-sids', 12345, 'call:account-3:old-1')
+      .exec();
+    calls = await listCalls('account-3');
+    t.ok(calls.length === 0, 'a call in CALL_SET only is not listed before purgeCalls');
+    count = await purgeCalls();
+    t.ok(count === 0, 'backfill purges nothing');
+    calls = await listCalls('account-3');
+    t.ok(calls.length === 1 && calls[0].callSid === 'old-1', 'purgeCalls backfills the account call set');
+    t.ok(await client.zscore('active-call-sids:account-3', 'call:account-3:old-1') === '12345',
+      'backfill keeps the call\'s original score');
+
+    /* purgeCalls removes a dead call from its account set as well as CALL_SET */
+    await client.del('call:account-3:old-1');
+    count = await purgeCalls();
+    t.ok(count === 1, 'purgeCalls purges the dead call');
+    t.ok(await client.exists('active-call-sids:account-3') === 0, 'purgeCalls removes the dead call from its account set');
 
     await addKey('incalls:account:account-1', '5')
     let callCount = await getCallCount('account-1')
@@ -227,3 +268,31 @@ test('calls tests', async(t) => {
   client.quit();
 });
 
+
+test('listCallInfo keeps the listing when expired-call cleanup fails', async(t) => {
+  const listCallInfo = require('../lib/list-calls');
+  const live = {callSid: 'live-1', accountSid: 'acct'};
+  const fakeClient = {
+    zrange: async() => ['call:acct:live-1', 'call:acct:gone-1'],
+    pipeline: () => {
+      const p = {hgetall: () => p, exec: async() => [[null, live], [null, {}]]};
+      return p;
+    },
+    multi: () => {
+      const m = {zrem: () => m, exec: async() => { throw new Error('READONLY'); }};
+      return m;
+    }
+  };
+  const calls = await listCallInfo(fakeClient, null, {accountSid: 'acct'});
+  t.deepEqual(calls, [live], 'returns the live call despite the cleanup error');
+  t.end();
+});
+
+test('account call set TTL covers the longer call lifetime', (t) => {
+  const {execFileSync} = require('child_process');
+  const ttl = execFileSync(process.execPath, ['-e', 'console.log(require("./lib/utils").ACCOUNT_CALL_SET_TTL)'], {
+    env: {...process.env, JAMBONES_MAX_CALL_LIFETIME: '60', JAMBONES_MAX_CALL_LIFETIME_AFTER_COMPLETED: '120'}
+  }).toString().trim();
+  t.equal(ttl, '120', 'uses MAX_CALL_LIFETIME_AFTER_COMPLETED when it is longer');
+  t.end();
+});
