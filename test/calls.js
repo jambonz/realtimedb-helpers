@@ -268,3 +268,31 @@ test('calls tests', async(t) => {
   client.quit();
 });
 
+
+test('listCallInfo keeps the listing when expired-call cleanup fails', async(t) => {
+  const listCallInfo = require('../lib/list-calls');
+  const live = {callSid: 'live-1', accountSid: 'acct'};
+  const fakeClient = {
+    zrange: async() => ['call:acct:live-1', 'call:acct:gone-1'],
+    pipeline: () => {
+      const p = {hgetall: () => p, exec: async() => [[null, live], [null, {}]]};
+      return p;
+    },
+    multi: () => {
+      const m = {zrem: () => m, exec: async() => { throw new Error('READONLY'); }};
+      return m;
+    }
+  };
+  const calls = await listCallInfo(fakeClient, null, {accountSid: 'acct'});
+  t.deepEqual(calls, [live], 'returns the live call despite the cleanup error');
+  t.end();
+});
+
+test('account call set TTL covers the longer call lifetime', (t) => {
+  const {execFileSync} = require('child_process');
+  const ttl = execFileSync(process.execPath, ['-e', 'console.log(require("./lib/utils").ACCOUNT_CALL_SET_TTL)'], {
+    env: {...process.env, JAMBONES_MAX_CALL_LIFETIME: '60', JAMBONES_MAX_CALL_LIFETIME_AFTER_COMPLETED: '120'}
+  }).toString().trim();
+  t.equal(ttl, '120', 'uses MAX_CALL_LIFETIME_AFTER_COMPLETED when it is longer');
+  t.end();
+});
